@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>澎湖 Chill 嗨海！反毒敲敲樂</title>
+    <style>
+        body { margin: 0; padding: 0; background: #111; font-family: sans-serif; overflow: hidden; color: #fff; }
+        #gameContainer { width: 100vw; height: 100vh; position: relative; max-width: 450px; margin: 0 auto; background: #000; display: flex; flex-direction: column; }
+        canvas { width: 100%; flex-grow: 1; }
+        .ui-layer { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; justify-content: space-between; pointer-events: none; z-index: 10; }
+        .score-board { background: rgba(0,0,0,0.7); padding: 5px 12px; border-radius: 15px; font-size: 14px; border: 1px solid #00fff2; font-weight: bold; }
+        .btn-container { height: 120px; display: flex; justify-content: space-around; align-items: center; background: #161623; padding: 0 10px; border-top: 2px solid #333; z-index: 10; }
+        .keyboard-btn { width: 40%; height: 75px; border-radius: 12px; border: none; font-size: 18px; font-weight: bold; color: white; cursor: pointer; transition: transform 0.05s, box-shadow 0.05s; text-shadow: 1px 1px 2px #000; }
+        #btnChill { background: linear-gradient(135deg, #00b4db, #0083b0); box-shadow: 0 6px #005670, 0 10px 15px rgba(0,180,219,0.4); }
+        #btnChill:active { transform: translateY(6px); box-shadow: 0 0px #005670; }
+        #btnAntiDrug { background: linear-gradient(135deg, #ff416c, #ff4b2b); box-shadow: 0 6px #b31c00, 0 10px 15px rgba(255,65,108,0.4); }
+        #btnAntiDrug:active { transform: translateY(6px); box-shadow: 0 0px #b31c00; }
+    </style>
+</head>
+<body>
+
+<div id="gameContainer">
+    <!-- UI 資訊顯示 -->
+    <div class="ui-layer">
+        <div class="score-board" id="stageInfo">關卡：載入中...</div>
+        <div class="score-board" id="scoreDisplay">分數：0</div>
+    </div>
+    
+    <!-- 遊戲主畫面 -->
+    <canvas id="gameCanvas"></canvas>
+    
+    <!-- 實體鍵帽虛擬化按鈕 -->
+    <div class="btn-container">
+        <button class="keyboard-btn" id="btnChill">Chill +1</button>
+        <button class="keyboard-btn" id="btnAntiDrug">拒毒 +1</button>
+    </div>
+</div>
+
+<script>
+// ==========================================
+// 1. 效益分析與數據統計模組 (Analytics Module)
+// ==========================================
+const Analytics = {
+    init() {
+        if (!localStorage.getItem('total_plays')) localStorage.setItem('total_plays', 0);
+        if (!localStorage.getItem('chill_clicks')) localStorage.setItem('chill_clicks', 0);
+        if (!localStorage.getItem('drug_clicks')) localStorage.setItem('drug_clicks', 0);
+    },
+    trackGameStart() {
+        let plays = parseInt(localStorage.getItem('total_plays')) + 1;
+        localStorage.setItem('total_plays', plays);
+        console.log(`[數據追蹤] 遊戲開始！累計遊玩次數: ${plays}`);
+    },
+    trackClick(type) {
+        let key = type === 'CHILL' ? 'chill_clicks' : 'drug_clicks';
+        let clicks = parseInt(localStorage.getItem(key)) + 1;
+        localStorage.setItem(key, clicks);
+        console.log(`[數據追蹤] 按鈕點擊 - ${type}！累計點擊: ${clicks}`);
+    },
+    trackStageReach(stageNum, stageName) {
+        console.log(`[數據追蹤] 玩家成功抵達關卡 ${stageNum}: ${stageName}`);
+    },
+    trackGameOver(isWin, score, finalStage) {
+        console.log(`[數據追蹤] 遊戲結束。結果: ${isWin ? '通關成功' : '挑戰失敗'}, 分數: ${score}, 停留在關卡: ${finalStage}`);
+    }
+};
+
+// ==========================================
+// 2. 圖片素材對接模組 (Asset Loader)
+// ==========================================
+const images = {};
+const assetSources = {
+    // 關卡背景圖 (請將下載的背景圖改為對應的英文檔名)
+    bg_stage1: 'bg_moses.jpg',       // 第一關：摩西分海背景
+    bg_stage2: 'bg_shihutes.jpg',    // 第二關：雙心石滬背景
+    bg_stage3: 'bg_rainbow_bridge.jpg', // 第三關：觀音亭虹橋夜景
+    // 障礙物與反毒怪獸圖 (請將下載的角色圖改為對應的英文檔名)
+    monster_pressure: 'monster_pressure.png', // 壓力泡泡
+    monster_drug: 'monster_drug.png',         // 新興毒品咖啡包怪獸
+    monster_boss: 'monster_boss.png'          // 幻覺電子煙霧怪
+};
+
+let assetsLoaded = 0;
+const totalAssets = Object.keys(assetSources).length;
+let isAssetLoadFailed = false;
+
+function loadAssets(callback) {
+    for (let key in assetSources) {
+        images[key] = new Image();
+        images[key].src = assetSources[key];
+        images[key].onload = () => {
+            assetsLoaded++;
+            if (assetsLoaded === totalAssets) {
+                callback();
+            }
+        };
+        images[key].onerror = () => {
+            isAssetLoadFailed = true;
+            console.error(`無法載入圖片素材: ${assetSources[key]}`);
+            // 若缺少圖片素材，仍允許計數器到達後啟動，程式改以幾何顏色圖形兜底防呆
+            assetsLoaded++;
+            if (assetsLoaded === totalAssets) callback();
+        };
+    }
+}
+
+// ==========================================
+// 3. 遊戲主程式核心 (Game Engine)
+// ==========================================
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+function resizeCanvas() {
+    canvas.width = canvas.clientWidth;
+    canvas.height = canvas.clientHeight;
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+let gameState = {
+    currentStage: 1, 
+    score: 0,
+    isPlaying: false,
+    targets: [] 
+};
+
+const stagesConfig = {
+    1: { name: "奎壁山摩西分海", bgKey: "bg_stage1", targetKey: "monster_pressure", size: 65, desc: "快敲【Chill+1】吹散壓力海浪！", fallbackBg: "#1a1a2e", fallbackColor: "#00fff2" },
+    2: { name: "七美雙心石滬", bgKey: "bg_stage2", targetKey: "monster_drug", size: 70, desc: "快敲【拒毒+1】阻止新興毒品！", fallbackBg: "#0f2027", fallbackColor: "#ff4b2b" },
+    3: { name: "觀音亭燈光節", bgKey: "bg_stage3", targetKey: "monster_boss", size: 90, desc: "節奏大考驗！雙鍵交替狂敲大魔王！", fallbackBg: "#240b36", fallbackColor: "#f7b733" }
+};
+
+class GameTarget {
+    constructor(imgKey, size, x, y) {
+        this.img = images[imgKey];
+        this.imgKey = imgKey;
+        this.x = x;
+        this.y = y;
+        this.size = size; 
+        this.speed = 2.5 + gameState.currentStage * 0.7;
+        this.alive = true;
+    }
+    
+    update() {
+        this.y += this.speed;
+        if (this.y > canvas.height) {
+            this.alive = false;
+            if(this.imgKey === 'monster_drug' || this.imgKey === 'monster_pressure') {
+                gameState.score = Math.max(0, gameState.score - 15);
+            }
+        }
+    }
+    
+    draw() {
+        // 如果圖檔加載成功則繪製圖片，若漏圖則以圓形兜底防呆
+        if (this.img && this.img.complete && this.img.naturalWidth !== 0) {
+            ctx.drawImage(this.img, this.x - this.size / 2, this.y - this.size / 2, this.size, this.size);
+        } else {
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.size / 2, 0, Math.PI * 2);
+            let config = stagesConfig[gameState.currentStage];
+            ctx.fillStyle = config.fallbackColor;
+            ctx.fill();
+            ctx.closePath();
+        }
+    }
+}
+
+function startGame() {
+    Analytics.trackGameStart();
+    gameState.currentStage = 1;
+    gameState.score = 0;
+    gameState.isPlaying = true;
+    gameState.targets = [];
+    updateUI();
+    Analytics.trackStageReach(1, stagesConfig[1].name);
+    spawnTargets();
+}
+
+function spawnTargets() {
+    if(!gameState.isPlaying) return;
+    
+    let config = stagesConfig[gameState.currentStage];
+    let x = Math.random() * (canvas.width - config.size) + config.size / 2;
+    gameState.targets.push(new GameTarget(config.targetKey, config.size, x, 0));
+    
+    let nextSpawn = 1500 - (gameState.currentStage * 250);
+    setTimeout(spawnTargets, nextSpawn);
+}
+
+function updateUI() {
+    document.getElementById('stageInfo').innerText = `關卡 ${gameState.currentStage}/3：${stagesConfig[gameState.currentStage].name}`;
+    document.getElementById('scoreDisplay').innerText = `分數：${gameState.score}`;
+}
+
+function handleInput(inputType) {
+    if(!gameState.isPlaying) return;
+    Analytics.trackClick(inputType);
+    
+    // 點擊有效區域判定 (畫面中下段高度 40% ~ 90% 區間)
+    for(let target of gameState.targets) {
+        if(target.alive && target.y > canvas.height * 0.4 && target.y < canvas.height * 0.9) { 
+            if(inputType === 'CHILL' && target.imgKey === 'monster_pressure') {
+                target.alive = false;
+                gameState.score += 20;
+                break;
+            }
+            if(inputType === 'DRUG' && target.imgKey === 'monster_drug') {
+                target.alive = false;
+                gameState.score += 20;
+                break;
+            }
+            if(target.imgKey === 'monster_boss') { 
+                target.alive = false;
+                gameState.score += 10;
+                break;
+            }
+        }
+    }
+    
+    // 晉級與通關判定 (每關 100 分晉級)
+    if(gameState.score >= gameState.currentStage * 100 && gameState.currentStage < 3) {
+        gameState.currentStage++;
+        gameState.targets = [];
+        updateUI();
+        Analytics.trackStageReach(gameState.currentStage, stagesConfig[gameState.currentStage].name);
+    } else if (gameState.score >= 300 && gameState.currentStage === 3) {
+        gameState.isPlaying = false;
+        Analytics.trackGameOver(true, gameState.score, 3);
+        alert("🎉 恭喜通關成功！達成無毒 Chill 大師稱號！快憑此畫面到澎湖音樂燈光節宣導攤位領取【實體鍵帽紓壓小物】！");
+    }
+    
+    updateUI();
+}
+
+document.getElementById('btnChill').addEventListener('click', () => handleInput('CHILL'));
+document.getElementById('btnAntiDrug').addEventListener('click', () => handleInput('DRUG'));
+
+function gameLoop() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    
+    let config = stagesConfig[gameState.currentStage];
+    let bgImg = images[config.bgKey];
+    
+    // 1. 渲染背景
+    if (bgImg && bgImg.complete && bgImg.naturalWidth !== 0) {
+        ctx.drawImage(bgImg, 0, 0, canvas.width, canvas.height);
+    } else {
+        ctx.fillStyle = config.fallbackBg;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    
+    // 2. 渲染點擊判定提示框 (半透明遮罩)
+    ctx.fillStyle = "rgba(255, 255, 255, 0.15)";
+    ctx.fillRect(0, canvas.height * 0.4, canvas.width, canvas.height * 0.5);
+    
